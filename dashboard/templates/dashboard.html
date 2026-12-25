@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NetGuard IDS</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow+Condensed:wght@300;400;600;700&display=swap');
+
+  :root {
+    --bg:       #080c10;
+    --panel:    #0d1117;
+    --border:   #1a2332;
+    --accent:   #00e5ff;
+    --accent2:  #00ff88;
+    --critical: #ff3d57;
+    --high:     #ff6b35;
+    --medium:   #ffd166;
+    --low:      #06d6a0;
+    --text:     #c9d1d9;
+    --muted:    #4a5568;
+    --mono:     'Share Tech Mono', monospace;
+    --sans:     'Barlow Condensed', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; min-height: 100vh; overflow-x: hidden; }
+
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,229,255,0.012) 2px, rgba(0,229,255,0.012) 4px);
+    pointer-events: none; z-index: 9999;
+  }
+
+  /* ── Header ── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 24px; border-bottom: 1px solid var(--border);
+    background: var(--panel); position: sticky; top: 0; z-index: 100;
+  }
+  .logo { display: flex; align-items: center; gap: 12px; }
+  .logo-text { font-family: var(--sans); font-weight: 700; font-size: 20px; letter-spacing: 0.12em; color: var(--accent); text-transform: uppercase; }
+  .logo-sub { font-size: 10px; color: var(--muted); letter-spacing: 0.2em; text-transform: uppercase; margin-top: 2px; }
+  .header-right { display: flex; align-items: center; gap: 24px; }
+  .status-dot { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 8px var(--accent2); animation: pulse 2s ease-in-out infinite; }
+  .dot.offline { background: var(--muted); box-shadow: none; animation: none; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+  #clock { color: var(--accent); font-size: 13px; letter-spacing: 0.1em; }
+
+  /* ── Layout ── */
+  .layout {
+    display: grid;
+    grid-template-columns: 210px 1fr 250px;
+    grid-template-rows: auto auto 1fr;
+    height: calc(100vh - 57px);
+  }
+
+  /* ── Stat Bar ── */
+  .stat-bar {
+    grid-column: 1 / -1;
+    display: flex; gap: 1px;
+    background: var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  .stat-cell { flex: 1; padding: 10px 18px; background: var(--panel); display: flex; flex-direction: column; gap: 2px; }
+  .stat-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.15em; }
+  .stat-value { font-family: var(--sans); font-size: 26px; font-weight: 700; color: var(--accent); line-height: 1; }
+  .stat-value.red    { color: var(--critical); }
+  .stat-value.orange { color: var(--high); }
+  .stat-value.yellow { color: var(--medium); }
+
+  /* ── Filter Bar ── */
+  .filter-bar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 6px;
+    padding: 7px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .filter-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; margin-right: 4px; white-space: nowrap; }
+
+  /* Severity pills — always visible */
+  .sev-pill {
+    padding: 4px 12px; border-radius: 2px; border: 1px solid transparent;
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em;
+    text-transform: uppercase; cursor: pointer; background: transparent;
+    transition: all 0.15s; white-space: nowrap;
+  }
+  .sev-pill.ALL    { color: var(--accent);    border-color: rgba(0,229,255,0.3); }
+  .sev-pill.CRITICAL { color: var(--critical); border-color: rgba(255,61,87,0.3); }
+  .sev-pill.HIGH     { color: var(--high);     border-color: rgba(255,107,53,0.3); }
+  .sev-pill.MEDIUM   { color: var(--medium);   border-color: rgba(255,209,102,0.3); }
+  .sev-pill.active, .sev-pill:hover { opacity: 1; }
+  .sev-pill.ALL.active    { background: rgba(0,229,255,0.12); }
+  .sev-pill.CRITICAL.active { background: rgba(255,61,87,0.12); }
+  .sev-pill.HIGH.active     { background: rgba(255,107,53,0.12); }
+  .sev-pill.MEDIUM.active   { background: rgba(255,209,102,0.12); }
+  .sev-pill:not(.active) { opacity: 0.5; }
+
+  .filter-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+
+  /* Attack type dropdown */
+  .attack-dropdown-wrap { position: relative; display: inline-flex; align-items: center; }
+  .attack-dropdown-wrap label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin-right: 6px; }
+  .attack-select {
+    appearance: none; -webkit-appearance: none;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: var(--mono); font-size: 11px;
+    padding: 4px 28px 4px 10px;
+    border-radius: 2px; cursor: pointer;
+    outline: none;
+    min-width: 200px;
+    transition: border-color 0.15s;
+  }
+  .attack-select:hover, .attack-select:focus { border-color: var(--accent); }
+  .attack-select option { background: var(--panel); color: var(--text); }
+  .dropdown-arrow {
+    position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    pointer-events: none; color: var(--muted); font-size: 10px;
+  }
+
+  .clear-btn {
+    padding: 4px 10px; border-radius: 2px;
+    border: 1px solid var(--border); background: transparent;
+    color: var(--muted); font-family: var(--mono); font-size: 10px;
+    letter-spacing: 0.08em; cursor: pointer; text-transform: uppercase;
+    transition: all 0.15s; white-space: nowrap;
+  }
+  .clear-btn:hover { border-color: var(--critical); color: var(--critical); }
+
+  /* ── Left Panel ── */
+  .left-panel { grid-row: 3; border-right: 1px solid var(--border); background: var(--panel); overflow-y: auto; display: flex; flex-direction: column; }
+  .panel-header { padding: 8px 14px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.15em; border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; z-index: 5; }
+
+  .attack-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid rgba(26,35,50,0.5); cursor: pointer; transition: background 0.12s; }
+  .attack-row:hover { background: rgba(0,229,255,0.04); }
+  .attack-row.selected { background: rgba(0,229,255,0.07); }
+  .attack-name { font-size: 11px; color: var(--text); }
+  .attack-count { font-family: var(--sans); font-size: 14px; font-weight: 600; color: var(--accent); }
+
+  .sev-section { padding: 10px 14px; margin-top: auto; border-top: 1px solid var(--border); }
+  .sev-label-top { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.15em; margin-bottom: 8px; }
+  .sev-row { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; font-size: 11px; }
+  .sev-name { width: 60px; color: var(--muted); }
+  .sev-track { flex: 1; height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; }
+  .sev-fill { height: 100%; border-radius: 3px; transition: width 0.5s; }
+  .sev-num { width: 28px; text-align: right; color: var(--text); }
+
+  /* ── Center: Alert Feed ── */
+  .center-panel { grid-row: 3; display: flex; flex-direction: column; overflow: hidden; }
+  .feed-header { padding: 7px 14px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.15em; border-bottom: 1px solid var(--border); background: var(--bg); display: flex; align-items: center; justify-content: space-between; }
+
+  .alert-feed { flex: 1; overflow-y: auto; }
+  .alert-feed::-webkit-scrollbar { width: 4px; }
+  .alert-feed::-webkit-scrollbar-track { background: var(--bg); }
+  .alert-feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  /* ── Alert Cards ── */
+  .alert-card { padding: 10px 16px 12px; border-bottom: 1px solid var(--border); animation: slideIn 0.2s ease-out; }
+  .alert-card:hover { background: rgba(255,255,255,0.015); }
+  @keyframes slideIn { from{opacity:0;transform:translateY(-3px)} to{opacity:1;transform:none} }
+
+  .alert-card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .sev-badge { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; padding: 2px 7px; border-radius: 2px; text-transform: uppercase; white-space: nowrap; }
+  .sev-CRITICAL { color: var(--critical); background: rgba(255,61,87,0.12);   border: 1px solid rgba(255,61,87,0.3); }
+  .sev-HIGH     { color: var(--high);     background: rgba(255,107,53,0.12);  border: 1px solid rgba(255,107,53,0.3); }
+  .sev-MEDIUM   { color: var(--medium);   background: rgba(255,209,102,0.12); border: 1px solid rgba(255,209,102,0.3); }
+  .sev-LOW      { color: var(--low);      background: rgba(6,214,160,0.12);   border: 1px solid rgba(6,214,160,0.3); }
+  .alert-type-label { font-family: var(--sans); font-size: 15px; font-weight: 600; letter-spacing: 0.06em; color: #e6edf3; flex: 1; }
+  .alert-time { font-size: 10px; color: var(--muted); white-space: nowrap; }
+
+  /* Attacker box */
+  .attacker-block {
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    gap: 5px 12px;
+    background: rgba(255,61,87,0.05);
+    border: 1px solid rgba(255,61,87,0.15);
+    border-left: 3px solid var(--critical);
+    border-radius: 3px; padding: 8px 12px; margin-bottom: 8px;
+  }
+  .attacker-block.lan { border-left-color: var(--high); background: rgba(255,107,53,0.05); border-color: rgba(255,107,53,0.15); }
+  .att-row { display: flex; flex-direction: column; gap: 1px; }
+  .att-key { font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; }
+  .att-val { font-size: 12px; color: #e6edf3; }
+  .att-val.ip  { color: var(--critical); font-size: 13px; font-weight: bold; }
+  .att-val.mac { color: var(--accent2); font-size: 11px; }
+  .att-note { font-size: 10px; color: var(--muted); font-style: italic; grid-column: 1/-1; margin-top: 2px; }
+
+  .alert-detail-row { display: flex; align-items: center; gap: 8px; }
+  .alert-dest { font-size: 11px; color: var(--muted); }
+  .alert-dest span { color: var(--text); }
+  .alert-info { font-size: 11px; color: var(--accent); opacity: 0.65; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+
+  /* ── Right Panel: Local Devices ── */
+  .right-panel { grid-row: 3; border-left: 1px solid var(--border); background: var(--panel); overflow-y: auto; }
+  .ip-card { padding: 10px 14px; border-bottom: 1px solid rgba(26,35,50,0.6); }
+  .ip-card:hover { background: rgba(0,255,136,0.03); }
+  .ip-main { display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px; }
+  .ip-addr { font-size: 13px; color: var(--accent2); letter-spacing: 0.05em; }
+  .ip-tag { font-size: 9px; padding: 1px 5px; border-radius: 2px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent2); border: 1px solid rgba(0,255,136,0.3); background: rgba(0,255,136,0.08); }
+  .ip-mac { font-size: 11px; color: var(--muted); }
+  .ip-mac span { color: var(--accent); }
+
+  .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 180px; gap: 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; opacity: 0.6; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+      <path d="M16 2L4 8v8c0 7 5.3 13.5 12 15 6.7-1.5 12-8 12-15V8L16 2z" fill="rgba(0,229,255,0.08)" stroke="#00e5ff" stroke-width="1.5"/>
+      <path d="M11 16l3 3 7-7" stroke="#00ff88" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div>
+      <div class="logo-text">NetGuard IDS</div>
+      <div class="logo-sub">Intrusion Detection System</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <span class="status-dot"><span class="dot" id="status-dot"></span><span id="status-text">CONNECTING</span></span>
+    <span id="clock">--:--:--</span>
+  </div>
+</header>
+
+<div class="layout">
+
+  <!-- Stat Bar -->
+  <div class="stat-bar">
+    <div class="stat-cell"><div class="stat-label">Packets Captured</div><div class="stat-value" id="stat-packets">0</div></div>
+    <div class="stat-cell"><div class="stat-label">Total Alerts</div><div class="stat-value red" id="stat-alerts">0</div></div>
+    <div class="stat-cell"><div class="stat-label">Local Devices</div><div class="stat-value" id="stat-ips">0</div></div>
+    <div class="stat-cell"><div class="stat-label">Critical</div><div class="stat-value red" id="stat-critical">0</div></div>
+    <div class="stat-cell"><div class="stat-label">High</div><div class="stat-value orange" id="stat-high">0</div></div>
+    <div class="stat-cell"><div class="stat-label">Medium</div><div class="stat-value yellow" id="stat-medium">0</div></div>
+  </div>
+
+  <!-- Filter Bar: severity pills + attack-type dropdown -->
+  <div class="filter-bar">
+    <span class="filter-label">Severity:</span>
+    <button class="sev-pill ALL active"      onclick="setSevFilter('ALL',this)">All</button>
+    <button class="sev-pill CRITICAL"        onclick="setSevFilter('CRITICAL',this)">Critical</button>
+    <button class="sev-pill HIGH"            onclick="setSevFilter('HIGH',this)">High</button>
+    <button class="sev-pill MEDIUM"          onclick="setSevFilter('MEDIUM',this)">Medium</button>
+
+    <div class="filter-sep"></div>
+
+    <div class="attack-dropdown-wrap">
+      <label for="type-select">Attack Type:</label>
+      <select class="attack-select" id="type-select" onchange="setTypeFilter(this.value)">
+        <option value="ALL">— All Types —</option>
+        <optgroup label="Anomaly">
+          <option value="PORT_SCAN">Port Scan</option>
+          <option value="SYN_FLOOD">SYN Flood</option>
+          <option value="ICMP_FLOOD">ICMP Flood</option>
+          <option value="CONNECTION_RATE_ANOMALY">Connection Rate Anomaly</option>
+          <option value="DNS_QUERY_FLOOD">DNS Query Flood</option>
+          <option value="DNS_TUNNELING_SUSPECT">DNS Tunneling Suspect</option>
+        </optgroup>
+        <optgroup label="Signature">
+          <option value="SIGNATURE_SQL_INJECTION">SQL Injection</option>
+          <option value="SIGNATURE_XSS">XSS</option>
+          <option value="SIGNATURE_PATH_TRAVERSAL">Path Traversal</option>
+        </optgroup>
+      </select>
+      <span class="dropdown-arrow">▾</span>
+    </div>
+
+    <button class="clear-btn" onclick="clearAll()">✕ Clear All</button>
+  </div>
+
+  <!-- Left: Attack Types -->
+  <div class="left-panel">
+    <div class="panel-header">Attack Types</div>
+    <div id="attack-type-list"><div class="empty-state">No attacks detected</div></div>
+    <div class="sev-section">
+      <div class="sev-label-top">Severity Distribution</div>
+      <div class="sev-row"><div class="sev-name">Critical</div><div class="sev-track"><div class="sev-fill" id="sb-critical" style="background:var(--critical);width:0%"></div></div><div class="sev-num" id="sbn-critical">0</div></div>
+      <div class="sev-row"><div class="sev-name">High</div><div class="sev-track"><div class="sev-fill" id="sb-high" style="background:var(--high);width:0%"></div></div><div class="sev-num" id="sbn-high">0</div></div>
+      <div class="sev-row"><div class="sev-name">Medium</div><div class="sev-track"><div class="sev-fill" id="sb-medium" style="background:var(--medium);width:0%"></div></div><div class="sev-num" id="sbn-medium">0</div></div>
+      <div class="sev-row"><div class="sev-name">Low</div><div class="sev-track"><div class="sev-fill" id="sb-low" style="background:var(--low);width:0%"></div></div><div class="sev-num" id="sbn-low">0</div></div>
+    </div>
+  </div>
+
+  <!-- Center: Alert Feed -->
+  <div class="center-panel">
+    <div class="feed-header">
+      <span>Live Alert Feed</span>
+      <span><span id="feed-count" style="color:var(--accent)">0</span> alerts &nbsp;<span id="filter-desc" style="color:var(--muted)"></span></span>
+    </div>
+    <div class="alert-feed" id="alert-feed">
+      <div class="empty-state">
+        <svg width="40" height="40" viewBox="0 0 48 48" fill="none"><path d="M24 6L8 14v12c0 10 7 18.5 16 21 9-2.5 16-11 16-21V14L24 6z" stroke="#4a5568" stroke-width="2"/><circle cx="24" cy="26" r="5" stroke="#4a5568" stroke-width="1.5"/></svg>
+        Awaiting packets…
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: Local Devices -->
+  <div class="right-panel">
+    <div class="panel-header">Local Devices (LAN)</div>
+    <div id="ip-list"><div class="empty-state">No local hosts seen</div></div>
+  </div>
+
+</div>
+
+<script>
+  // ── Clock ─────────────────────────────────────────────────
+  function tick() {
+    document.getElementById('clock').textContent =
+      new Date().toLocaleTimeString('en-GB', {hour12:false});
+  }
+  tick(); setInterval(tick, 1000);
+
+  // ── State ─────────────────────────────────────────────────
+  const allAlerts = [];
+  let sevFilter  = 'ALL';   // ALL | CRITICAL | HIGH | MEDIUM
+  let typeFilter = 'ALL';   // ALL | PORT_SCAN | SYN_FLOOD | …
+  const sevCounts  = {CRITICAL:0, HIGH:0, MEDIUM:0, LOW:0};
+  const typeCounts = {};
+
+  // ── Socket ────────────────────────────────────────────────
+  const socket = io();
+  socket.on('connect', () => {
+    document.getElementById('status-dot').classList.remove('offline');
+    document.getElementById('status-text').textContent = 'MONITORING';
+  });
+  socket.on('disconnect', () => {
+    document.getElementById('status-dot').classList.add('offline');
+    document.getElementById('status-text').textContent = 'OFFLINE';
+  });
+  socket.on('new_alert', a => {
+    allAlerts.unshift(a);
+    if (allAlerts.length > 500) allAlerts.pop();
+    sevCounts[a.severity] = (sevCounts[a.severity]||0) + 1;
+    typeCounts[a.type]    = (typeCounts[a.type]||0) + 1;
+    renderFeed();
+    renderSevBars();
+    renderAttackTypes();
+    document.getElementById('stat-alerts').textContent   = allAlerts.length;
+    document.getElementById('feed-count').textContent    = filtered().length;
+    document.getElementById('stat-critical').textContent = sevCounts.CRITICAL||0;
+    document.getElementById('stat-high').textContent     = sevCounts.HIGH||0;
+    document.getElementById('stat-medium').textContent   = sevCounts.MEDIUM||0;
+  });
+  socket.on('stats_update', s => {
+    document.getElementById('stat-packets').textContent = (s.packets||0).toLocaleString();
+    const ips = s.active_ips || [];
+    document.getElementById('stat-ips').textContent = ips.length;
+    renderIPList(ips);
+    if (s.counters) { Object.assign(typeCounts, s.counters); renderAttackTypes(); }
+  });
+
+  // ── Filters ───────────────────────────────────────────────
+  function setSevFilter(f, btn) {
+    sevFilter = f;
+    document.querySelectorAll('.sev-pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderFeed();
+    updateFilterDesc();
+  }
+
+  function setTypeFilter(val) {
+    typeFilter = val;
+    // Sync left panel selection
+    document.querySelectorAll('.attack-row').forEach(r => {
+      r.classList.toggle('selected', r.dataset.type === val);
+    });
+    renderFeed();
+    updateFilterDesc();
+  }
+
+  function clearAll() {
+    sevFilter  = 'ALL';
+    typeFilter = 'ALL';
+    document.querySelectorAll('.sev-pill').forEach(b => b.classList.remove('active'));
+    document.querySelector('.sev-pill.ALL').classList.add('active');
+    document.getElementById('type-select').value = 'ALL';
+    document.querySelectorAll('.attack-row').forEach(r => r.classList.remove('selected'));
+    renderFeed();
+    updateFilterDesc();
+  }
+
+  function updateFilterDesc() {
+    const parts = [];
+    if (sevFilter  !== 'ALL') parts.push(sevFilter);
+    if (typeFilter !== 'ALL') parts.push(typeFilter.replace(/_/g,' '));
+    document.getElementById('filter-desc').textContent =
+      parts.length ? `(${parts.join(' + ')})` : '';
+    document.getElementById('feed-count').textContent = filtered().length;
+  }
+
+  function filtered() {
+    return allAlerts.filter(a => {
+      const sevOk  = sevFilter  === 'ALL' || a.severity === sevFilter;
+      const typeOk = typeFilter === 'ALL' || a.type === typeFilter;
+      return sevOk && typeOk;
+    });
+  }
+
+  // ── Alert HTML ────────────────────────────────────────────
+  function fmtDetail(a) {
+    const d = a.details || {};
+    if (d.unique_ports) return `ports scanned: ${(d.unique_ports||[]).slice(0,10).join(', ')}${d.count>10?'…':''}`;
+    if (d.syn_count)    return `${d.syn_count} SYN / ${d.window_sec}s`;
+    if (d.icmp_count)   return `${d.icmp_count} ICMP / ${d.window_sec}s`;
+    if (d.connections)  return `${d.connections} conns / ${d.window_sec}s`;
+    if (d.matched_patterns) return `matched: ${d.matched_patterns.join(', ')}`;
+    if (d.query)        return `query: ${d.query.substring(0,55)}`;
+    if (d.query_count)  return `${d.query_count} DNS queries / ${d.window_sec}s`;
+    if (d.subdomain_length) return `subdomain length: ${d.subdomain_length} chars`;
+    return '';
+  }
+
+  function attackerHTML(a) {
+    const att    = a.attacker || {};
+    const ip     = att.ip     || a.src_ip || '?';
+    const mac    = att.mac    || 'N/A';
+    const note   = att.mac_note || '';
+    const isLan  = att.is_local;
+    const origin = att.origin || (isLan ? '🏠 LAN Device' : '🌐 External / Internet');
+    const cls    = isLan ? 'lan' : '';
+    const dst    = a.dst_ip || a.details?.target || '?';
+
+    // Clear human-readable direction line
+    const dirLabel = isLan
+      ? `<span style="color:var(--high)">LAN device ${ip}</span> attacked <span style="color:var(--accent)">${dst}</span>`
+      : `<span style="color:var(--critical)">External host ${ip}</span> attacked <span style="color:var(--accent)">${dst}</span>`;
+
+    // MAC explanation for VMware case
+    const macIsNA = mac === 'N/A';
+    const macColor = macIsNA ? 'var(--muted)' : 'var(--accent2)';
+
+    return `
+      <div class="attacker-block ${cls}">
+        <div style="grid-column:1/-1; font-size:12px; margin-bottom:4px;">
+          ⚡ ${dirLabel}
+        </div>
+        <div class="att-row">
+          <div class="att-key">⚠ Attacker IP</div>
+          <div class="att-val ip">${ip}</div>
+        </div>
+        <div class="att-row">
+          <div class="att-key">Origin</div>
+          <div class="att-val">${origin}</div>
+        </div>
+        <div class="att-row">
+          <div class="att-key">MAC Address</div>
+          <div class="att-val mac" style="color:${macColor}">${mac}</div>
+        </div>
+        <div class="att-row">
+          <div class="att-key">Target IP</div>
+          <div class="att-val" style="color:var(--accent)">${dst}</div>
+        </div>
+        ${note ? `<div class="att-note">${note}</div>` : ''}
+      </div>`;
+  }
+
+  function renderFeed() {
+    const feed = document.getElementById('alert-feed');
+    const list = filtered();
+    if (!list.length) {
+      feed.innerHTML = `<div class="empty-state">No alerts match current filters</div>`;
+      return;
+    }
+    feed.innerHTML = list.slice(0,200).map(a => `
+      <div class="alert-card">
+        <div class="alert-card-header">
+          <span class="sev-badge sev-${a.severity}">${a.severity}</span>
+          <span class="alert-type-label">${a.type.replace(/_/g,' ')}</span>
+          <span class="alert-time">${a.timestamp_str||''} &nbsp;#${a.id||''}</span>
+        </div>
+        ${attackerHTML(a)}
+        <div class="alert-detail-row">
+          <span class="alert-info" style="margin-left:0">${fmtDetail(a)}</span>
+        </div>
+      </div>`).join('');
+  }
+
+  // ── Left Panel: Attack Type List ──────────────────────────
+  function renderAttackTypes() {
+    const el = document.getElementById('attack-type-list');
+    const entries = Object.entries(typeCounts).sort((a,b)=>b[1]-a[1]);
+    if (!entries.length) { el.innerHTML = `<div class="empty-state">No attacks detected</div>`; return; }
+    el.innerHTML = entries.map(([t,c]) => `
+      <div class="attack-row ${typeFilter===t?'selected':''}" data-type="${t}"
+           onclick="clickType('${t}')">
+        <div class="attack-name">${t.replace(/_/g,' ')}</div>
+        <div class="attack-count">${c}</div>
+      </div>`).join('');
+  }
+
+  function clickType(t) {
+    // Toggle: click same again → clear type filter
+    typeFilter = (typeFilter === t) ? 'ALL' : t;
+    document.getElementById('type-select').value = typeFilter;
+    renderAttackTypes();
+    renderFeed();
+    updateFilterDesc();
+  }
+
+  // ── Severity bars ─────────────────────────────────────────
+  function renderSevBars() {
+    const total = Object.values(sevCounts).reduce((a,b)=>a+b,0)||1;
+    ['critical','high','medium','low'].forEach(s => {
+      const v = sevCounts[s.toUpperCase()]||0;
+      document.getElementById(`sb-${s}`).style.width = `${(v/total*100).toFixed(1)}%`;
+      document.getElementById(`sbn-${s}`).textContent = v;
+    });
+  }
+
+  // ── Local Device List ─────────────────────────────────────
+  function renderIPList(ips) {
+    const el = document.getElementById('ip-list');
+    if (!ips.length) { el.innerHTML = `<div class="empty-state">No local hosts seen</div>`; return; }
+    el.innerHTML = ips.map(d => {
+      const ip  = typeof d === 'string' ? d : d.ip;
+      const mac = typeof d === 'object' ? (d.mac||'N/A') : 'N/A';
+      return `
+        <div class="ip-card">
+          <div class="ip-main">
+            <div class="ip-addr">${ip}</div>
+            <span class="ip-tag">LAN</span>
+          </div>
+          <div class="ip-mac">MAC: <span>${mac}</span></div>
+        </div>`;
+    }).join('');
+  }
+</script>
+</body>
+</html>
